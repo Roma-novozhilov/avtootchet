@@ -2,8 +2,8 @@
 
 * Полный сбор - раз в день, обычно в 6:00: всё за N месяцев + история визитов клиентов с 2012 г.
   (короткий запрос: клиент + день визита) + карточки контрагентов и их телефоны.
-* Дневное обновление (--collect-today, в 10, 13, 16, 19): только свежие звонки, задачи, оплаты
-  (3 дня), заказ-наряды (30 дней) и новые карточки - они подменяют эти же строки в файле.
+* Дневное обновление (--collect-today, в 10, 13, 16, 19): свежие звонки, задачи, оплаты
+  (3 дня), новые карточки, а также полный перечень актуальных заказ-нарядов, их оплат и работ.
 
 Каждый раздел читается отдельным запросом: если 1С отвергнет один, остальные соберутся,
 а на сайте у раздела будет текст ошибки. Звонки, перезвоны и задачи считаются тем же кодом,
@@ -107,6 +107,25 @@ Q_ORDER_KIND = """ВЫБРАТЬ
 	НЕ З.ПометкаУдаления
 	И З.Дата МЕЖДУ &Начало И &Конец"""
 KIND_COLS = ("Номер", "Вид")
+
+
+def _order_scope(alias: str) -> str:
+    """Relevant by creation, issue or completion, plus all currently open orders."""
+    return (f"({alias}.Дата МЕЖДУ &Начало И &Конец "
+            f"ИЛИ {alias}.ДатаСоздания МЕЖДУ &Начало И &Конец "
+            f"ИЛИ {alias}.ДатаОтгружен МЕЖДУ &Начало И &Конец "
+            f"ИЛИ {alias}.ДатаЗавершен МЕЖДУ &Начало И &Конец "
+            f"ИЛИ (НЕ {alias}.ПометкаУдаления И {alias}.СтатусЗН В "
+            "(ЗНАЧЕНИЕ(Перечисление.СтатусыЗаказНаряда.Предварительный), "
+            "ЗНАЧЕНИЕ(Перечисление.СтатусыЗаказНаряда.ВРаботе))))")
+
+
+# The old date-only selection omitted future bookings and old orders issued now.
+# Use the same selection for header, line totals, kind and deleted-order details.
+Q_ORDERS = Q_ORDERS.replace("Х.Ссылка.Дата МЕЖДУ &Начало И &Конец", _order_scope("Х.Ссылка"))
+Q_ORDERS = Q_ORDERS.replace("З.Дата МЕЖДУ &Начало И &Конец", _order_scope("З"))
+Q_ORDER_EXTRA = Q_ORDER_EXTRA.replace("З.Дата МЕЖДУ &Начало И &Конец", _order_scope("З"))
+Q_ORDER_KIND = Q_ORDER_KIND.replace("З.Дата МЕЖДУ &Начало И &Конец", _order_scope("З"))
 
 # Остатки по кассам и расчётным счетам на момент сбора (регистр ДенежныеСредства). Только для владельца.
 Q_BALANCES = """ВЫБРАТЬ
@@ -289,6 +308,12 @@ Q_ORDER_PAID = """ВЫБРАТЬ
 	И Р.Дата МЕЖДУ &Начало И &КонецСЗапасом
 	И ТИПЗНАЧЕНИЯ(Р.ДокументОснование) = ТИП(Документ.ЗаказНаряд)"""
 PAID_COLS = ("Знак", "Номер", "Сумма")
+Q_ORDER_PAID = Q_ORDER_PAID.replace("&КонецСЗапасом", "&Конец")
+Q_ORDER_PAID = Q_ORDER_PAID.replace(".Дата МЕЖДУ &Начало И &Конец", ".Дата МЕЖДУ &НачалоПлатежей И &Конец")
+for _payment_alias in ("П", "Р"):
+    _base = f"ВЫРАЗИТЬ({_payment_alias}.ДокументОснование КАК Документ.ЗаказНаряд)"
+    _check = f"ТИПЗНАЧЕНИЯ({_payment_alias}.ДокументОснование) = ТИП(Документ.ЗаказНаряд)"
+    Q_ORDER_PAID = Q_ORDER_PAID.replace(_check, _check + "\n\tИ " + _order_scope(_base))
 
 Q_WORKS = """ВЫБРАТЬ
 	НАЧАЛОПЕРИОДА(У.Ссылка.Дата, ДЕНЬ) КАК День,
@@ -326,6 +351,8 @@ def calls_table(rows: list[dict], dirs: Directions, end: datetime) -> list[dict]
     for c in built:
         r = raw.get(c["id"], {})
         start, finish = _dt(r.get("Начало")), _dt(r.get("Окончание"))
+        if c["перезвонили"] == "нет" and start and start + timedelta(hours=CALLBACK_HOURS) > end:
+            c["перезвонили"] = "ожидание"
         # «Окончание − Начало» больше разговора - значит, это время от звонка до ответа
         wait = ""
         if start and finish and c["длительность_с"] > 0:
@@ -428,7 +455,7 @@ def tasks_table(rows: list[dict], now: datetime) -> list[dict]:
 
 # ---------------------------------------------------------------------------- 1С
 EPOCH = datetime(2000, 1, 1)
-# дневное обновление: что перечитывается и с какой глубины (дней назад, с полуночи)
+# Дневное обновление: глубина для частичных выборок. Заказ-наряды заменяются целиком.
 LIGHT_DAYS = {"calls": 3, "orders": 30, "payments": 3, "tasks": 3, "clients": 3}
 DATE_KEY = {"calls": "start", "orders": "date", "payments": "date", "tasks": "created", "works": "day"}
 
@@ -448,6 +475,7 @@ def collect(conn, months: int, dirs: Directions, now: datetime | None = None,
     def run(text, cols, start):
         q = conn.NewObject("Запрос")
         q.Text, _ = inline_dates(text, {"Начало": start, "Конец": end, "НачалоКарточек": start,
+                                        "НачалоПлатежей": EPOCH,
                                         "КонецСЗапасом": end + timedelta(hours=CALLBACK_HOURS)})
         sel = q.Execute().Choose()
         rows = []
@@ -459,18 +487,18 @@ def collect(conn, months: int, dirs: Directions, now: datetime | None = None,
     errors: dict[str, str] = {}
 
     def orders():
-        rows = orders_table(run(Q_ORDERS, ORDER_COLS, since("orders")))
+        rows = orders_table(run(Q_ORDERS, ORDER_COLS, full_start))
         try:
             attr = order_kind_attr(conn)
             if attr:
                 kinds = {_s(r["Номер"]): _s(r["Вид"]) for r in run(Q_ORDER_KIND.format(attr=attr), KIND_COLS,
-                                                                    since("orders"))}
+                                                                    full_start)}
                 for o in rows:
                     o["kind"] = kinds.get(o["number"], "")
         except Exception as e:  # noqa: BLE001 - без вида ЗН всё остальное работает
             errors["Вид заказ-наряда"] = str(e)
         try:
-            return order_extras(rows, run(Q_ORDER_EXTRA, EXTRA_COLS, since("orders")))
+            return order_extras(rows, run(Q_ORDER_EXTRA, EXTRA_COLS, full_start))
         except Exception as e:  # noqa: BLE001 - без записей/отказов ЗН всё равно нужны
             errors["Записи и отказы"] = str(e)
             return rows
@@ -483,11 +511,11 @@ def collect(conn, months: int, dirs: Directions, now: datetime | None = None,
         ("clients", "Карточки клиентов", lambda: clients_table(run(Q_CLIENTS_NEW if light else Q_CLIENTS,
                                                                    CLIENT_COLS, since("clients")))),
         ("balances", "Остатки касс и счетов", lambda: balances_table(run(Q_BALANCES, BAL_COLS, end))),
+        ("works", "Работы", lambda: works_table(run(Q_WORKS, WORK_COLS, full_start))),
+        ("paid", "Оплаты по ЗН (все способы)", lambda: paid_table(run(Q_ORDER_PAID, PAID_COLS, full_start))),
     ]
     if not light:
         sections += [
-            ("works", "Работы", lambda: works_table(run(Q_WORKS, WORK_COLS, full_start))),
-            ("paid", "Оплаты по ЗН (все способы)", lambda: paid_table(run(Q_ORDER_PAID, PAID_COLS, full_start))),
             ("visits", "История визитов", lambda: visits_table(run(Q_VISITS, VISIT_COLS, EPOCH))),
             ("phones", "Телефоны клиентов", lambda: phones_table(run(Q_PHONES, PHONE_COLS, EPOCH))),
             ("call_fields", "Поля звонков", lambda: collect_call_fields(conn, midnight - timedelta(days=30), end)),
@@ -518,6 +546,9 @@ def merge_light(old: dict, old_meta: dict, new: dict, new_meta: dict) -> tuple[d
     for key, cutoff in new_meta.get("cutoffs", {}).items():
         if titles.get(key) in failed or key not in new:
             continue
+        if key == "orders":
+            tables[key] = new[key]
+            continue
         if key == "clients":
             fresh = {c["code"] for c in new[key]}
             tables[key] = [c for c in tables.get(key, []) if c["code"] not in fresh] + new[key]
@@ -526,12 +557,21 @@ def merge_light(old: dict, old_meta: dict, new: dict, new_meta: dict) -> tuple[d
         tables[key] = [r for r in tables.get(key, []) if (r.get(dk) or "") < cutoff] + new[key]
     if "balances" in new and "Остатки касс и счетов" not in failed:   # остатки - всегда на момент сбора
         tables["balances"] = new["balances"]
+    for key, title in (("works", "Работы"), ("paid", "Оплаты по ЗН (все способы)")):
+        if key in new and title not in failed:
+            tables[key] = new[key]
     meta = dict(old_meta)
     meta["updated_at"] = new_meta["collected_at"]
     meta["to"] = new_meta["to"]
     if new_meta.get("balances_at"):
         meta["balances_at"] = new_meta["balances_at"]
-    refreshed = set(titles.values()) | {"Записи и отказы", "Остатки касс и счетов", "Вид заказ-наряда"}
+    refreshed = {title for key, title in titles.items() if key in new}
+    if "orders" in new:
+        refreshed |= {"Записи и отказы", "Вид заказ-наряда"}
+    for key, title in (("balances", "Остатки касс и счетов"), ("works", "Работы"),
+                       ("paid", "Оплаты по ЗН (все способы)")):
+        if key in new:
+            refreshed.add(title)
     # ошибки утренних разделов, которые днём не перечитываются, остаются; остальные - по свежему разу
     meta["errors"] = {**{k: v for k, v in old_meta.get("errors", {}).items() if k not in refreshed},
                       **new_meta.get("errors", {})}
