@@ -1,6 +1,6 @@
 # Выпуск версии. Два способа:
-# 1) поменять __version__ в avtootchet/__init__.py и влить в main (в том числе через
-#    Pull Request) - если релиза с этой версией ещё нет, он соберётся сам;
+# 1) отправить изменения в main (в том числе через Pull Request) - новая версия
+#    выбирается автоматически по существующим тегам;
 #    «Что нового» берётся из описания коммита (для Pull Request - из его заголовка);
 # 2) по-старому: release.bat 0.3.0 "Что нового" (тег v0.3.0).
 # Сборка, тест, подпись и публикация - здесь.
@@ -14,6 +14,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-publish
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: windows-latest
@@ -24,6 +28,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
       - name: Версия и описание
         id: ver
         shell: bash
@@ -33,13 +41,8 @@ jobs:
             git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
             git tag -l --format='%(contents)' "${TAG}" > notes.txt
           else
-            VER=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' avtootchet/__init__.py)
-            TAG="v${VER}"
-            if gh release view "${TAG}" >/dev/null 2>&1; then
-              echo "Релиз ${TAG} уже есть - версия не менялась, собирать нечего."
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
+            git fetch --force --tags origin
+            TAG=$(python tools/next_release_version.py)
             # описание = текст коммита без служебных строк
             # grep без совпадений возвращает 1 - при pipefail это уронило бы шаг
             git log -1 --format=%B | { grep -v -E '^(Co-Authored-By:|Claude-Session:|Signed-off-by:|Merge pull request)' || true; } > notes.txt
@@ -49,11 +52,6 @@ jobs:
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "Версия ${TAG}"; cat notes.txt
-
-      - uses: actions/setup-python@v6
-        if: steps.ver.outputs.skip != 'true'
-        with:
-          python-version: "3.12"
 
       - name: Зависимости
         if: steps.ver.outputs.skip != 'true'
@@ -68,16 +66,21 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
           AVTO_NO_OPEN: "1"
-        run: python tests/updater_check.py && python tests/comdate_check.py && python tests/probe_check.py && python tests/revenue_check.py && python tests/layout_check.py && python tests/stock_probe_check.py && python tests/stock_check.py && python tests/process_probe_check.py && python tests/process_check.py && python tests/crm_probe_check.py && python tests/marketing_check.py && python tests/marketing_export_check.py && python tests/com_release_check.py && python tests/vitrina_check.py && python tests/admin_check.py && python tests/e2e_check.py
+        run: python tests/release_version_check.py && python tests/updater_check.py && python tests/comdate_check.py && python tests/probe_check.py && python tests/revenue_check.py && python tests/layout_check.py && python tests/stock_probe_check.py && python tests/stock_check.py && python tests/process_probe_check.py && python tests/process_check.py && python tests/crm_probe_check.py && python tests/marketing_check.py && python tests/marketing_export_check.py && python tests/com_release_check.py && python tests/vitrina_check.py && python tests/vitrina_audit_check.py && python tests/admin_check.py && python tests/e2e_check.py
 
       - name: Сборка
         if: steps.ver.outputs.skip != 'true'
         run: |
           pyinstaller --noconfirm --clean --onefile --windowed --name ACMineevo-Vladelec --hidden-import win32timezone --add-data "demo\export.json;demo" owner_main.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pyinstaller --noconfirm --clean --onefile --windowed --name ACMineevo-Buhgalter accountant_main.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pyinstaller --noconfirm --clean --onefile --windowed --name ACMineevo-Marketing --hidden-import win32timezone marketing_main.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pyinstaller --noconfirm --clean --onefile --windowed --name ACMineevo-Vitrina --hidden-import win32timezone --add-data "avtootchet\vitrina\web;avtootchet\vitrina\web" vitrina_main.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pyinstaller --noconfirm --clean --onefile --windowed --uac-admin --name ACMineevo-Adm --add-data "tools\*.ps1;tools" admin_main.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Подпись
         if: steps.ver.outputs.skip != 'true'
