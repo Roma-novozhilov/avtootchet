@@ -205,7 +205,7 @@ c = {r["id"]: r for r in tables["calls"]}
 assert c["c1"]["missed"] and c["c1"]["callback"] == "да" and c["c1"]["callback_min"] == 30.0
 assert c["c1"]["phone"] == "9101112233"
 assert c["c3"]["wait"] == 15.0, c["c3"]
-assert c["c4"]["callback"] == "нет"
+assert c["c4"]["callback"] == "ожидание"  # ещё не прошло 72 часа
 assert [p["number"] for p in tables["payments"]] == ["П1"]            # «Вывод ДС» - не выручка
 assert tables["payments"][0]["method"] == "Терминал"
 o = {r["number"]: r for r in tables["orders"]}
@@ -229,10 +229,12 @@ light_conn = Conn({"З.ПометкаУдаления КАК Удален": [], 
                    "пз_ИсторияЗвонков": [call("c9", datetime(2026, 11, 13, 12), 0, 30)],
                    "З.ДатаСоздания КАК Создан": [], "ПОМЕСТИТЬ ВТ_П": RuntimeError("занято"), "Справочник.Напоминания": [],
                    "ПРЕДСТАВЛЕНИЕ(З.ВидЗН) КАК Вид": [],
+                   "ВЫРАЗИТЬ(П.ДокументОснование": PAID,
+                   "ЗаказНаряд.Услуги КАК У": RuntimeError("Поле не найдено «Работа»"),
                    "ДенежныеСредства.Остатки": [{"Счет": "Касса сервиса", "Вид": "Касса", "Организация": "ИП Н",
                                                  "Карты": False, "Валюта": "руб.", "Остаток": 999}]})
 lt, lm = C.collect(light_conn, 6, Directions.parse("0", "1"), now=NOW, light=True)
-assert "visits" not in lt and "works" not in lt and lm["cutoffs"]["calls"] == "2026-11-10 00:00:00", lm
+assert "visits" not in lt and "works" in lt and "paid" in lt and lm["cutoffs"]["calls"] == "2026-11-10 00:00:00", lm
 assert "Справочник.Контрагенты КАК К\nГДЕ" not in C.Q_CLIENTS and "&НачалоКарточек" in C.Q_CLIENTS_NEW
 mt, mm = C.merge_light(tables, meta, lt, lm)
 assert [c["id"] for c in mt["calls"]] == ["c9"], mt["calls"]            # все утренние звонки - после 10.11
@@ -251,7 +253,7 @@ assert m2["errors"] == meta["errors"] and len(t2["calls"]) == 4
 d = M.Data.from_tables(t2, m2, {"21": "Городская"})
 f = M.Filters(date(2026, 11, 10), date(2026, 11, 13))
 k = M.call_kpis(d, f)
-assert (k["incoming"], k["missed"], k["no_callback"], k["outgoing"]) == (3, 2, 1, 1), k
+assert (k["incoming"], k["missed"], k["no_callback"], k["outgoing"]) == (3, 2, 0, 1), k
 unpaid = M.unpaid_orders(d, f)
 assert len(unpaid) == 1 and unpaid[0]["debt"] == 2000, unpaid        # 7000 касса + 1500 р/с - 500 возврат
 assert M.money_kpis(d, f) == {"revenue": 7000.0, "avg_check": 10000.0}

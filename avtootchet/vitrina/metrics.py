@@ -164,10 +164,10 @@ class Data:
         for p in self.payments:
             if p.get("basis_kind") == "ЗН" and p.get("basis_number"):
                 self.paid_by_order[p["basis_number"]] += float(p.get("amount") or 0)
-        # оплаты по ЗН любым способом (кассы и расчётный счёт, собраны утром); касса за сегодня
-        # может быть свежее - берётся большее
+        # All-method totals include cash, bank payments and refunds. Taking the maximum
+        # with cash would hide a refund and falsely mark an order as paid.
         for num, amount in self.order_paid.items():
-            self.paid_by_order[num] = max(self.paid_by_order[num], amount)
+            self.paid_by_order[num] = amount
         self.calls_by_id = {c["id"]: c for c in self.calls if c.get("id")}
         self.phone_owners: dict[str, set] = defaultdict(set)     # телефон -> коды живых карточек
         for code, phones in self.card_phones.items():
@@ -237,15 +237,17 @@ def lost_requests(d: Data, calls: list[dict]) -> list[dict]:
     """Принятые входящие от клиентов, после которых не появился ЗН (и машина не была в ремонте)."""
     out = []
     for c in _incoming(calls):
-        if c["missed"] or float(c.get("dur") or 0) < TALK_MIN_SEC or not c.get("client_code"):
+        key = d.person(c)
+        code = key[2:] if key.startswith("c:") else ""
+        if c["missed"] or float(c.get("dur") or 0) < TALK_MIN_SEC or not code:
             continue
         t = c["_t"]
-        orders = d.orders_by_client.get(c["client_code"], [])
+        orders = d.orders_by_client.get(code, [])
         busy = any(o["_t"] <= t and (o["_issued"] is None or o["_issued"] >= t)
                    and o["_t"] >= t - timedelta(days=OPEN_ORDER_DAYS) for o in orders)
         after = any(t <= o["_t"] <= t + timedelta(days=CALL_AFTER_DAYS) for o in orders)
         if not busy and not after:
-            out.append(c)
+            out.append({**c, "client_code": code, "client": c.get("client") or d.client_name(code)})
     # один клиент - одна строка (последний звонок)
     last: dict[str, dict] = {}
     for c in out:
@@ -254,10 +256,11 @@ def lost_requests(d: Data, calls: list[dict]) -> list[dict]:
 
 
 def converted(d: Data, c: dict) -> bool:
-    if not c.get("client_code"):
+    key = d.person(c)
+    if not key.startswith("c:"):
         return False
     return any(c["_t"] <= o["_t"] <= c["_t"] + timedelta(days=CALL_AFTER_DAYS)
-               for o in d.orders_by_client.get(c["client_code"], []))
+               for o in d.orders_by_client.get(key[2:], []))
 
 
 def stuck_orders(d: Data, now: datetime) -> list[dict]:
@@ -352,7 +355,7 @@ def home(d: Data, f: Filters, role: str, now: datetime) -> dict:
     if role == OWNER:
         m, mp = money_kpis(d, f), money_kpis(d, p)
         kpis += [{"key": "revenue", "title": "Выручка", "value": m["revenue"], "prev": mp["revenue"], "money": True,
-                  "good_up": True},
+                  "good_up": True, "note": "По всем менеджерам и линиям" if f.user or f.line else ""},
                  {"key": "avg_check", "title": "Средний чек", "value": m["avg_check"], "prev": mp["avg_check"],
                   "money": True}]
         out["revenue"] = _series(f, d.payments_in(f), key=lambda x: float(x["amount"]))
@@ -385,6 +388,8 @@ def problem_counts(d: Data, f: Filters, role: str, now: datetime) -> list[dict]:
         item = {"key": key, "title": title, "hint": hint, "count": len(rows)}
         if role == OWNER and key == "unpaid":
             item["sum"] = round(sum(r["debt"] for r in rows), 2)
+            if (d.meta.get("errors") or {}).get("Оплаты по ЗН (все способы)"):
+                item["hint"] += "; оплаты не обновились, данные могут устареть"
         out.append(item)
     return out
 
@@ -403,7 +408,8 @@ def problem_rows(d: Data, key: str, f: Filters, now: datetime) -> list[dict]:
     if key == "unknown_numbers":
         seen, out = set(), []
         for c in sorted(_incoming(calls), key=lambda c: c["_t"], reverse=True):
-            if not c["missed"] and not c.get("client_code") and c.get("phone") and c["phone"] not in seen:
+            if (not c["missed"] and not c.get("client_code") and c.get("phone")
+                    and not d.phone_owners.get(c["phone"]) and c["phone"] not in seen):
                 seen.add(c["phone"])
                 out.append(c)
         return out
@@ -452,6 +458,7 @@ def telephony(d: Data, f: Filters) -> dict:
     cb = [float(c["callback_min"]) for c in missed if c.get("callback") == "да" and c.get("callback_min") not in ("", None)]
     dist = [{"label": n, "count": sum(1 for m in cb if a <= m < b)} for n, a, b in buckets]
     dist.append({"label": "не перезвонили", "count": sum(1 for c in missed if c.get("callback") == "нет"), "bad": True})
+    dist.append({"label": "ещё не прошло 72 ч", "count": sum(1 for c in missed if c.get("callback") == "ожидание")})
     waits = [float(c["wait"]) for c in inc if c.get("wait") not in ("", None) and not c["missed"]]
     talks_in = [float(c["dur"]) for c in inc if not c["missed"] and float(c.get("dur") or 0) > 0]
     talks_out = [float(c["dur"]) for c in calls if c.get("dir") == "out" and float(c.get("dur") or 0) > 0]
@@ -488,7 +495,7 @@ def managers(d: Data, f: Filters, role: str) -> dict:
                 r["no_callback"] += c.get("callback") == "нет"
             else:
                 r["answered"] += 1
-                if float(c.get("dur") or 0) >= TALK_MIN_SEC and c.get("client_code"):
+                if float(c.get("dur") or 0) >= TALK_MIN_SEC and d.person(c).startswith("c:"):
                     r["client_talks"] += 1
                     r["converted"] += converted(d, c)
         elif c.get("dir") == "out":
@@ -627,6 +634,7 @@ def finance(d: Data, f: Filters, rules: dict | None = None) -> dict:
         "days": [x.isoformat() for x in _days(f)],
         "daily": _series(f, pays, key=lambda x: float(x["amount"])),
         "unpaid_count": len(unpaid), "unpaid_sum": round(sum(r["debt"] for r in unpaid), 2),
+        "paid_stale": bool((d.meta.get("errors") or {}).get("Оплаты по ЗН (все способы)")),
         "source_filled_pct": pct(sum(1 for o in d.orders_in(f) if (o.get("source") or "").strip()), len(d.orders_in(f))),
         "special": special_orders(d, f, rules or {}),
         "balances": balances(d),
