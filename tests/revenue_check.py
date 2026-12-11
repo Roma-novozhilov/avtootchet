@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from openpyxl import load_workbook  # noqa: E402
 
 from avtootchet.owner import revenue as R  # noqa: E402
+from avtootchet.owner.report_layout import RECEIPTS_SHEET  # noqa: E402
 from avtootchet.owner.revenue_report import build_revenue_report, revenue_filename  # noqa: E402
 
 # --- кассы
@@ -72,6 +73,15 @@ class Query:
             rows = self.conn.rko
         elif "ОстаткиИОбороты" in self.Text:
             rows = self.conn.balances
+        elif "Документ.ЧекККМ" in self.Text:
+            self.conn.fiscal_queries += 1
+            assert "Документ.ЧекКоррекции" in self.Text
+            assert "Ч.Проведен И НЕ Ч.ПометкаУдаления" in self.Text
+            assert "Ч.ДатаЗакрытияКассовойСмены МЕЖДУ ДАТАВРЕМЯ(2026, 8, 1, 0, 0, 0)" in self.Text
+            assert "ДАТАВРЕМЯ(2026, 8, 31, 23, 59, 59)" in self.Text
+            if self.conn.fiscal_rows is None:
+                raise RuntimeError("Запрос чеков недоступен")
+            rows = self.conn.fiscal_rows
         elif "Г.Наименование В (&Имена)" in self.Text:
             assert list(self.params["Имена"]) == ["Масло"]
             rows = [{"Ссылка": "ref-масло"}]
@@ -92,6 +102,9 @@ D1, D2 = datetime(2026, 8, 4, 10, 0), datetime(2026, 8, 5, 11, 30)
 
 
 class Conn:
+    fiscal_queries = 0
+    fiscal_rows = [{"Закрыта": D1.replace(hour=21), "Регистратор": "ККТ 1", "ЧислоЧеков": 7},
+                   {"Закрыта": D2.replace(hour=22), "Регистратор": "ККТ 2", "ЧислоЧеков": 3}]
     payments = [
         pay(1, "ПКО", D1, "001", "Эквайринг СЕРВИС", "Сервис", "Приход денег", 26710, u=8680, t=18030),
         pay(1, "ПКО", D1, "002", "Эквайринг СЕРВИС", "Сервис", "Приход денег", 8010, u=4170, t=3000, m=840),
@@ -166,6 +179,20 @@ class Conn:
 
 
 data = R.load_revenue(Conn(), date(2026, 8, 1), date(2026, 8, 31), ["Масло"], ["Берг", "Вюрт", "Амтек"])
+period = (date(2026, 8, 1), date(2026, 8, 31))
+assert not data.fiscal_error and [s.receipts for s in data.fiscal_shifts] == [7, 3]
+conn = Conn()
+assert not R.load_revenue(conn, *period, include_fiscal_shifts=False).fiscal_shifts
+assert conn.fiscal_queries == 0
+conn.fiscal_rows = None
+failed = R.load_revenue(conn, *period)
+assert failed.fiscal_error == "Запрос чеков недоступен" and failed.revenue == data.revenue
+failed_sheet = load_workbook(BytesIO(build_revenue_report(failed)))[RECEIPTS_SHEET]
+assert "Запрос чеков недоступен" in failed_sheet["A4"].value
+conn.fiscal_rows = []
+empty = R.load_revenue(conn, *period)
+empty_sheet = load_workbook(BytesIO(build_revenue_report(empty)))[RECEIPTS_SHEET]
+assert "нет проведённых чеков" in empty_sheet["A4"].value
 g = {e.number: e.group for e in data.expenses}
 assert g == {"Р1": "Оплата поставщикам", "Р2": "Оплата поставщикам", "Р3": "Уборка помещений",
              "Р4": "Уборка помещений", "Р5": R.REFUND_GROUP, "Р6": "Без статьи (Расход денег)",
@@ -218,7 +245,11 @@ wb = load_workbook(BytesIO(xlsx))
 assert wb.sheetnames == ["Выручка по дням", "Итоги", "Прибыль", "Динамика", "Сверка", "Эквайринг и СБП",
                          "Оплаты подробно", "Расходы по статьям", "Расходы по поставщикам", "Расходы подробно",
                          "Долги клиентов", "Механики", "Перемещения ДС", "Остатки касс", "Прочие поступления",
-                         "Замечания"], wb.sheetnames
+                         "Замечания", RECEIPTS_SHEET], wb.sheetnames
+checks_sheet = wb[RECEIPTS_SHEET]
+assert checks_sheet["A5"].value == D1.replace(hour=21)
+assert [checks_sheet[f"C{row}"].value for row in (5, 6, 7)] == [7, 3, 10]
+assert all(checks_sheet[f"D{row}"].value == "Нет данных" for row in (5, 6, 7))
 for name in ("Прибыль", "Динамика", "Эквайринг и СБП", "Долги клиентов", "Механики"):
     texts = [c.value for row in wb[name].iter_rows() for c in row if isinstance(c.value, str)]
     assert not any("не построен" in t for t in texts), name

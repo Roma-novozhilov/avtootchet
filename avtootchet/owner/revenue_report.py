@@ -26,8 +26,8 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
-from .report_layout import (EXPENSE_COLUMNS, PAYMENT_COLUMNS, TRANSFER_COLUMNS, enabled_columns,
-                            enabled_sheets, select)
+from .report_layout import (EXPENSE_COLUMNS, PAYMENT_COLUMNS, RECEIPTS_SHEET, SHEETS, TRANSFER_COLUMNS,
+                            enabled_columns, enabled_sheets, select)
 from .revenue import (DIRECTIONS, METAL, METHODS, REFUND_GROUP, SERVICE, Expense, Payment,
                       RevenueData, supplier_matches)
 
@@ -455,10 +455,33 @@ def _sheet_balances(wb: Workbook, data: RevenueData):
            money_from=3, widths=[11, 26, 15, 15, 15, 15])
 
 
-SHEET_ORDER = ["Выручка по дням", "Итоги", "Прибыль", "Динамика", "Сверка", "Эквайринг и СБП",
-               "Оплаты подробно", "Расходы по статьям", "Расходы по поставщикам", "Расходы подробно",
-               "Долги клиентов", "Механики", "Перемещения ДС", "Остатки касс", "Прочие поступления",
-               "Замечания"]
+def _sheet_fiscal_shifts(wb: Workbook, data: RevenueData):
+    ws = wb.create_sheet(RECEIPTS_SHEET)
+    ws["A1"] = "Чеки по закрытым кассовым сменам"
+    ws["A1"].font = F_TITLE
+    ws["A2"] = f"Период закрытия {data.d1:%d.%m.%Y}–{data.d2:%d.%m.%Y}. Источник — чеки Далиона."
+    ws["A2"].font = F_SUB
+    if data.fiscal_error:
+        ws["A4"] = f"Не удалось загрузить чеки из 1С. {data.fiscal_error}"
+        ws["A4"].font = F_BAD
+        return
+    if not data.fiscal_shifts:
+        ws["A4"] = "За период в Далионе нет проведённых чеков с датой закрытия смены."
+        return
+
+    unavailable = "Нет данных"
+    headers = ["Закрытие смены", "Фискальный регистратор", "Чеков за смену", "Допечатано при закрытии"]
+    rows = [[s.closed_at, s.register, s.receipts, unavailable] for s in data.fiscal_shifts]
+    rows.append(["Итого", "", sum(s.receipts for s in data.fiscal_shifts), unavailable])
+    _table(ws, 4, headers, rows, widths=[23, 36, 16, 25], money=set())
+    for row in range(5, 5 + len(data.fiscal_shifts)):
+        ws.cell(row, 1).number_format = "DD.MM.YYYY HH:MM:SS"
+    for cell in ws[4 + len(rows)]:
+        cell.font = FB
+        cell.fill = FILL_TOTAL
+    ws["A3"] = "В Далионе нет отдельной отметки об успешной допечатке при закрытии смены."
+    ws["A3"].font = F_SUB
+    ws.freeze_panes = "A5"
 
 
 def _reorder(wb: Workbook, order: list[str]) -> None:
@@ -471,6 +494,7 @@ def build_revenue_report(data: RevenueData, layout: dict | None = None) -> bytes
     """layout - состав отчёта из настроек (report_layout.py); None - все листы и колонки."""
     if layout is not None:
         data.layout = layout
+    wanted = enabled_sheets(data.layout) or SHEETS[:1]
     wb = Workbook()
     _sheet_days(wb, data)
     _sheet_totals(wb, data)
@@ -481,6 +505,8 @@ def build_revenue_report(data: RevenueData, layout: dict | None = None) -> bytes
     _sheet_expense_detail(wb, data)
     _sheet_transfers(wb, data)
     _sheet_balances(wb, data)
+    if RECEIPTS_SHEET in wanted:
+        _sheet_fiscal_shifts(wb, data)
     if data.other:
         _sheet_detail(wb, "Прочие поступления",
                       "Поступления без заказ-наряда и накладной (не выручка)", data.other, layout=data.layout)
@@ -489,7 +515,6 @@ def build_revenue_report(data: RevenueData, layout: dict | None = None) -> bytes
                       layout=data.layout)
     from .analytics_report import add_analytics_sheets  # noqa: PLC0415 - модуль использует этот
     add_analytics_sheets(wb, data)
-    wanted = enabled_sheets(data.layout) or SHEET_ORDER[:1]
     for ws in list(wb.worksheets):
         if ws.title not in wanted:
             wb.remove(ws)

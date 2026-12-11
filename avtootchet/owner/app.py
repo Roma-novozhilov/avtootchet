@@ -31,6 +31,7 @@ from .cashbook_parser import BookParseError, parse_cashbook
 from .drives import in_remote_session, removable_drives, write_to_drive
 from .reconcile import ERROR, CheckResult, reconcile
 from .report import build_report, report_filename
+from .report_layout import RECEIPTS_SHEET, enabled_sheets
 from .settings_dialog import OwnerSettingsDialog
 from .revenue_report import build_revenue_report, revenue_filename
 from .sources import ComSource, SourceError, make_source
@@ -488,9 +489,10 @@ class OwnerWindow(QMainWindow):
         self.lbl_rev.setText(f"Выручка: получаю данные 1С за {d1:%d.%m.%Y}–{d2:%d.%m.%Y}…")
 
         layout = self.settings["report_layout"]
+        include_fiscal_shifts = RECEIPTS_SHEET in enabled_sheets(layout)
 
         def work():
-            data = source.load_revenue(d1, d2)
+            data = source.load_revenue(d1, d2, include_fiscal_shifts=include_fiscal_shifts)
             return data, build_revenue_report(data, layout)
 
         def done(result, err):
@@ -514,7 +516,9 @@ class OwnerWindow(QMainWindow):
             failed = getattr(data.analytics, "errors", None) or {}
             if failed:
                 warn += f" · не построено разделов: {len(failed)} ({', '.join(failed)})"
-            self.dot_rev.set("red" if bad else ("yellow" if data.notes else "green"))
+            if data.fiscal_error:
+                warn += " · чеки ККМ не загружены"
+            self.dot_rev.set("red" if bad else ("yellow" if data.notes or data.fiscal_error else "green"))
             self.lbl_rev.setText(f"Выручка {d1:%d.%m.%Y}–{d2:%d.%m.%Y}: оплат {len(rev)}, "
                                  f"{money(sum(p.amount for p in rev))}{warn}")
             self._log("Построен отчёт по выручке",

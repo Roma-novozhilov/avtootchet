@@ -25,6 +25,7 @@ names = [n for n, _ in lay["sheets"]]
 assert names[:2] == ["Итоги", "Выручка по дням"] and "Нет такого" not in names
 assert set(names) == set(L.SHEETS) and len(names) == len(L.SHEETS)
 assert L.enabled_sheets(lay)[0] == "Итоги" and "Выручка по дням" not in L.enabled_sheets(lay)
+assert L.enabled_sheets(lay)[-1] == L.RECEIPTS_SHEET
 assert L.enabled_columns(lay, "Перемещения ДС")[:2] == ["Куда", "Дата"]
 assert L.enabled_columns(lay, "Прибыль") == []
 assert L.enabled_columns(lay, "Замечания") == L.PAYMENT_COLUMNS, "Замечания - по настройке «Оплаты подробно»"
@@ -52,7 +53,8 @@ assert [c.value for c in wb["Перемещения ДС"][3]] == L.TRANSFER_COL
 
 # без настройки - всё как раньше
 wb = load_workbook(BytesIO(build_revenue_report(data, {})))
-assert wb.sheetnames[0] == "Выручка по дням" and len(wb.sheetnames) == 16
+assert wb.sheetnames[0] == "Выручка по дням" and wb.sheetnames[-1] == L.RECEIPTS_SHEET
+assert len(wb.sheetnames) == len(L.SHEETS)
 
 # --- окно
 from PySide6.QtCore import Qt  # noqa: E402
@@ -65,6 +67,7 @@ from avtootchet.owner.layout_dialog import ReportLayoutDialog  # noqa: E402
 app = QApplication.instance() or QApplication([])
 st = Settings("owner", DEFAULTS)
 dlg = ReportLayoutDialog(st)
+assert dlg.sheets.findItems(L.RECEIPTS_SHEET, Qt.MatchExactly)[0].checkState() == Qt.Checked
 dlg.sheets.item(0).setCheckState(Qt.Unchecked)          # «Выручка по дням» выключить
 dlg.sheets.setCurrentRow(1)                              # «Итоги» поднять наверх
 dlg.sheets.findItems("Итоги", Qt.MatchExactly)[0]
