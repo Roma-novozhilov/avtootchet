@@ -80,6 +80,13 @@ class Balance:
 
 
 @dataclass
+class FiscalShift:
+    closed_at: datetime
+    register: str
+    receipts: int
+
+
+@dataclass
 class RevenueData:
     d1: date
     d2: date
@@ -92,6 +99,8 @@ class RevenueData:
     analytics: object = None          # analytics.Analytics
     layout: dict | None = None        # состав отчёта (report_layout.py), задаётся перед построением
     loaded_at: datetime = field(default_factory=datetime.now)
+    fiscal_shifts: list[FiscalShift] = field(default_factory=list)
+    fiscal_error: str = ""
 
     @property
     def revenue(self) -> list[Payment]:
@@ -488,6 +497,35 @@ Q_BALANCES = """ВЫБРАТЬ
 	О.Период"""
 
 
+# При успешном закрытии смены Далион записывает это время в каждый проведённый чек.
+Q_FISCAL_SHIFTS = """ВЫБРАТЬ
+	Чеки.Закрыта КАК Закрыта,
+	ПРЕДСТАВЛЕНИЕ(Чеки.ФР) КАК Регистратор,
+	СУММА(Чеки.ЧислоЧеков) КАК ЧислоЧеков
+ИЗ
+	(ВЫБРАТЬ
+		Ч.ДатаЗакрытияКассовойСмены КАК Закрыта,
+		Ч.ФР КАК ФР,
+		КОЛИЧЕСТВО(*) КАК ЧислоЧеков
+	ИЗ Документ.ЧекККМ КАК Ч
+	ГДЕ Ч.Проведен И НЕ Ч.ПометкаУдаления
+		И Ч.ДатаЗакрытияКассовойСмены МЕЖДУ &Начало И &Конец
+		И Ч.ДатаЗакрытияКассовойСмены > ДАТАВРЕМЯ(1, 1, 1)
+	СГРУППИРОВАТЬ ПО Ч.ДатаЗакрытияКассовойСмены, Ч.ФР
+	ОБЪЕДИНИТЬ ВСЕ
+	ВЫБРАТЬ
+		Ч.ДатаЗакрытияКассовойСмены,
+		Ч.ФР,
+		КОЛИЧЕСТВО(*)
+	ИЗ Документ.ЧекКоррекции КАК Ч
+	ГДЕ Ч.Проведен И НЕ Ч.ПометкаУдаления
+		И Ч.ДатаЗакрытияКассовойСмены МЕЖДУ &Начало И &Конец
+		И Ч.ДатаЗакрытияКассовойСмены > ДАТАВРЕМЯ(1, 1, 1)
+	СГРУППИРОВАТЬ ПО Ч.ДатаЗакрытияКассовойСмены, Ч.ФР) КАК Чеки
+СГРУППИРОВАТЬ ПО Чеки.Закрыта, Чеки.ФР
+УПОРЯДОЧИТЬ ПО Закрыта"""
+
+
 def _dt(v) -> datetime:
     return com_datetime(v)
 
@@ -504,7 +542,7 @@ def _num(v) -> float:
 
 
 def load_revenue(conn, d1: date, d2: date, oil_groups: list[str] | None = None,
-                 main_suppliers: list[str] | None = None) -> RevenueData:
+                 main_suppliers: list[str] | None = None, *, include_fiscal_shifts: bool = True) -> RevenueData:
     """conn - подключение COM (V83.COMConnector.Connect)."""
     start = datetime(d1.year, d1.month, d1.day)
     end = datetime(d2.year, d2.month, d2.day, 23, 59, 59)
@@ -570,5 +608,12 @@ def load_revenue(conn, d1: date, d2: date, oil_groups: list[str] | None = None,
     analytics = load_analytics(conn, d1, d2, payments, transfers, run)
     expenses += analytics.commissions          # комиссия банка за эквайринг/СБП - тоже расход
     expenses.sort(key=lambda e: e.dt)
-    return RevenueData(d1, d2, payments, transfers, balances, rko, expenses, list(main_suppliers or []),
+    data = RevenueData(d1, d2, payments, transfers, balances, rko, expenses, list(main_suppliers or []),
                        analytics)
+    if include_fiscal_shifts:
+        try:
+            data.fiscal_shifts = [FiscalShift(_dt(r["Закрыта"]), _str(r["Регистратор"]), int(r["ЧислоЧеков"]))
+                                  for r in run(Q_FISCAL_SHIFTS, ("Закрыта", "Регистратор", "ЧислоЧеков"))]
+        except Exception as e:  # noqa: BLE001 - остальная выручка доступна при ошибке запроса чеков
+            data.fiscal_error = str(e).strip() or type(e).__name__
+    return data

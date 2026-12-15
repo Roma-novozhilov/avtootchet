@@ -250,13 +250,14 @@ class ComSource(DataSource):
             out.append((str(getattr(sel, "Касса")), str(getattr(sel, "Организация"))))
         return out
 
-    def load_revenue(self, d1: date, d2: date):
+    def load_revenue(self, d1: date, d2: date, *, include_fiscal_shifts: bool = True):
         """Выручка за период (оплаты, перемещения, остатки) - см. revenue.py."""
         from .revenue import load_revenue  # noqa: PLC0415
         self._check_settings()
         conn = self._connect()
         try:
-            return load_revenue(conn, d1, d2, self.oil_groups, self.main_suppliers)
+            return load_revenue(conn, d1, d2, self.oil_groups, self.main_suppliers,
+                                include_fiscal_shifts=include_fiscal_shifts)
         except Exception as e:  # noqa: BLE001
             raise SourceError(f"Ошибка запроса к 1С: {e}") from None
 

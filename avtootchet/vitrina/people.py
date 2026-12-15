@@ -19,7 +19,7 @@ import re
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 
-from .metrics import CALL_AFTER_DAYS, OPEN_ORDER_DAYS, OWNER, Data, Filters, _days, _incoming, _series, pct
+from .metrics import CALL_AFTER_DAYS, OPEN_ORDER_DAYS, OWNER, Data, Filters, _days, _incoming, _series, pct, problem_rows
 
 CALLBACK_HOURS = 72
 YEAR = 365
@@ -412,8 +412,8 @@ def quality(d: Data, f: Filters, now: datetime) -> dict:
          "hint": "Групп карточек с общим номером - возможные дубли (или семья/организация)"},
         {"key": "q_dup_name", "title": "Одинаковое название у разных карточек", "count": len(dups["name"]),
          "hint": "Групп карточек с одинаковым названием (без учёта пробелов и регистра)"},
-        {"key": "unknown_numbers", "title": "Звонки с номеров без карточки", "count": sum(1 for c in inc if d.person(c).startswith("p:")),
-         "of": len(inc), "hint": "Принятые входящие за период, номер которых нет ни в одной карточке"},
+        {"key": "unknown_numbers", "title": "Номера без карточки", "count": len(problem_rows(d, "unknown_numbers", f, now)),
+         "hint": "Разные номера принятых входящих за период, которых нет ни в одной карточке"},
         {"key": "no_source", "title": "ЗН без источника рекламы", "count": sum(1 for o in orders if not (o.get("source") or "").strip()),
          "of": len(orders), "hint": "За период"},
         {"key": "q_no_manager", "title": "ЗН без менеджера", "count": sum(1 for o in orders if not (o.get("manager") or "").strip()),

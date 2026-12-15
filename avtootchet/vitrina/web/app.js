@@ -183,7 +183,7 @@ const CALL_COLS = [
   { key: "time", title: "Когда" }, { key: "line", title: "Линия" }, { key: "dir", title: "Тип" },
   { key: "client", title: "Клиент", fmt: (v) => v || "— нет карточки —" }, { key: "phone", title: "Номер" },
   { key: "dur", title: "Длит., с", num: true }, { key: "user", title: "Менеджер" },
-  { key: "callback", title: "Перезвон", html: (r) => (r.callback === "нет" ? '<span class="tag bad">не перезвонили</span>' : r.callback === "да" ? `через ${num(Math.round(r.callback_min))} мин` : "") },
+  { key: "callback", title: "Перезвон", html: (r) => (r.callback === "нет" ? '<span class="tag bad">не перезвонили</span>' : r.callback === "да" ? `через ${num(Math.round(r.callback_min))} мин` : r.callback === "ожидание" ? 'ещё не прошло 72 ч' : "") },
 ];
 const orderCols = () => [
   { key: "number", title: "№ ЗН" }, { key: "created", title: "Создан" }, { key: "status", title: "Статус" },
@@ -284,7 +284,7 @@ async function renderHome(v) {
     <div class="kpis">${d.kpis.map(kpiCard).join("")}</div>
     <div class="grid">
       <div class="card"><h3>Звонки по дням</h3><p class="sub">Входящие и пропущенные из них</p>${lineChart(d.days, [{ name: "Входящие", values: s["Входящие"], color: COLORS[0] }, { name: "Пропущенные", values: s["Пропущенные"], color: COLORS[1] }], { label: "Звонки по дням" })}</div>
-      ${d.revenue ? `<div class="card"><h3>Выручка по дням</h3><p class="sub">Оплаты в кассы по ЗН и расходным накладным, минус возвраты</p>${lineChart(d.days, [{ name: "Выручка", values: d.revenue, color: COLORS[0] }], { money: true, label: "Выручка по дням" })}</div>` : ""}
+      ${d.revenue ? `<div class="card"><h3>Выручка по дням</h3><p class="sub">Оплаты в кассы по ЗН и расходным накладным, минус возвраты${state.user || state.line ? "; по всем менеджерам и линиям" : ""}</p>${lineChart(d.days, [{ name: "Выручка", values: d.revenue, color: COLORS[0] }], { money: true, label: "Выручка по дням" })}</div>` : ""}
       <div class="card"><h3>Новые заказ-наряды по дням</h3><p class="sub">По дате создания</p>${lineChart(d.days, [{ name: "Новые ЗН", values: s["Новые ЗН"], color: COLORS[0] }], { label: "Новые ЗН по дням" })}</div>
     </div>
     <div class="card"><h3>Где теряем клиентов и деньги</h3><p class="sub">Нажмите — откроется список конкретных случаев</p><div class="problems">${d.problems.map(problemCard).join("")}</div></div>`;
@@ -332,6 +332,8 @@ async function renderFinance(v) {
   const f = await api("/api/finance");
   const mlabel = (m) => `${MONTHS[Number(m.slice(5, 7)) - 1]} ${m.slice(2, 4)}`;
   v.innerHTML = `
+    ${state.user || state.line ? '<div class="card"><p class="sub">Финансовые показатели показаны по всем менеджерам и линиям. Список неоплаченных при выборе менеджера отбирается по автору заказ-наряда.</p></div>' : ""}
+    ${f.paid_stale ? '<div class="card"><p class="error">Оплаты по заказ-нарядам не обновились: задолженность может быть устаревшей.</p></div>' : ""}
     <div class="kpis">${kpiCard({ title: "Выручка за период", value: f.revenue, money: true })}${kpiCard({ title: "Выданы, не оплачены полностью", value: f.unpaid_sum, money: true, note: `${num(f.unpaid_count)} ЗН`, list: "unpaid" })}${kpiCard({ title: "ЗН с источником рекламы", value: f.source_filled_pct, pct: true, note: "доля новых ЗН — без этого не понять, какая площадка приносит деньги" })}</div>
     <div class="card"><h3>Выручка по дням</h3>${lineChart(f.days, [{ name: "Выручка", values: f.daily, color: COLORS[0] }], { money: true, label: "Выручка по дням" })}</div>
     <div class="grid">
