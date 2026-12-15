@@ -10,6 +10,18 @@ from avtootchet.vitrina import collect as C, metrics as M, people as P
 
 
 class ReconciliationChecks(unittest.TestCase):
+    def test_order_header_uses_same_scope_as_orders(self):
+        q, cols = C.q_order_head({"kind": "ВидЗН", "payer": "Плательщик", "contract": "Договор"})
+        self.assertIn(C._order_scope("З"), q)
+        self.assertEqual(cols, ("Номер", "Вид", "Плательщик", "Договор"))
+
+    def test_order_header_error_cleared_only_when_orders_refreshed(self):
+        title = "Вид, плательщик, договор ЗН"
+        old_meta = {"errors": {title: "old error"}}
+        meta = {"errors": {}, "collected_at": "2026-12-02 19:00", "to": "2026-12-02", "cutoffs": {}}
+        self.assertIn(title, C.merge_light({}, old_meta, {}, meta)[1]["errors"])
+        self.assertNotIn(title, C.merge_light({}, old_meta, {"orders": []}, meta)[1]["errors"])
+
     def test_unknown_numbers_exclude_existing_card_even_if_call_unlinked(self):
         tables = {"clients": [{"code": "c", "name": "client", "deleted": ""}],
                   "phones": [{"code": "c", "phone": "9101234567"}],
