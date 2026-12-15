@@ -106,7 +106,7 @@ class FDocs:
             return None
         return type("Doc", (), {"Attributes": Coll([FAttr("Менеджер", "Менеджер", FType("Справочник ссылка.Пользователи")),
                                                      FAttr("ВидЗН", "Вид", FType("Справочник ссылка.ВидыЗН")),
-                                                     FAttr("Плательщик", "Плательщик", FType("Справочник ссылка.Контрагенты")),
+                                                     FAttr("Контрагент", "Контрагент", FType("Справочник ссылка.Контрагенты")),
                                                      FAttr("ДоговорКонтрагента", "Договор", FType("Справочник ссылка.Договоры"))])})()
 
 
@@ -221,7 +221,16 @@ assert (cf["ПутьКФайлу"]["filled"], cf["ПутьКФайлу"]["total"
 assert cf["Комментарий"]["filled"] == 0 and cf["Контрагент"]["kind"] == "ссылка: Контрагенты"
 assert cf["Странное"]["filled"] is None                                # поле не сравнить - без числа, сбор цел
 assert (o["ЗН1"]["payer"], o["ЗН1"]["contract"]) == ("Новожилов А.", "Гарантийный"), o["ЗН1"]   # найдены по синониму
-assert C.order_head_attrs(conn) == {"kind": "ВидЗН", "payer": "Плательщик", "contract": "ДоговорКонтрагента"}
+assert C.order_head_attrs(conn) == {"kind": "ВидЗН", "payer": "Контрагент", "contract": "ДоговорКонтрагента"}
+assert "ПРЕДСТАВЛЕНИЕ(З.Контрагент) КАК Плательщик" in C.q_order_head(C.order_head_attrs(conn))[0]
+class PayerDoc:
+    Attributes = Coll([FAttr("Контрагент", "Контрагент", FType("x")), FAttr("Плательщик", "Плательщик", FType("x"))])
+class PayerDocs:
+    def Find(self, name):
+        return PayerDoc()
+class PayerConn:
+    Metadata = type("Metadata", (), {"Documents": PayerDocs()})()
+assert C.order_head_attrs(PayerConn())["payer"] == "Плательщик"
 from avtootchet.vitrina import metrics as MX
 R = {"warranty": ["гарант"], "personal": ["личн"], "payer": ["новожилов"]}
 assert MX.special_of({"payer": "Новожилов А.", "contract": "Гарантийный"}, R) == "warranty"

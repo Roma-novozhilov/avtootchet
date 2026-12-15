@@ -169,7 +169,16 @@ def order_head_attrs(conn) -> dict:
                 by_syn[key] = name
             if re.fullmatch(pattern, name, re.I) and key not in by_name:
                 by_name[key] = name
-    return {**by_name, **by_syn}
+    result = {**by_name, **by_syn}
+    # В Далионе контрагент ЗН — плательщик (заказчик отдельно: Грузополучатель).
+    # Явный реквизит «Плательщик», если он есть в другой конфигурации, приоритетнее.
+    if "payer" not in result:
+        for a in _items(_prop(doc, "Attributes", "Реквизиты")):
+            name = str(_prop(a, "Name", "Имя"))
+            if name.lower() == "контрагент":
+                result["payer"] = name
+                break
+    return result
 
 
 def order_kind_attr(conn) -> str:
