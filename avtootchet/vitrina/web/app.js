@@ -320,9 +320,11 @@ async function renderTelephony(v) {
 }
 async function renderManagers(v) {
   const d = await api("/api/managers");
+  const internal = d.internal_calls;
   const pctf = (x) => (x === null || x === undefined ? "—" : num(x) + " %");
   v.innerHTML = `
     <div class="card"><h3>Менеджеры: звонки, заказ-наряды, задачи</h3><p class="sub">Звонок записан на пользователя Далиона, у которого он прошёл. Сейчас звонки есть у: ${esc(d.phone_users.join(", ") || "—")}. Конверсия — доля разговоров с клиентами (от 30 с), после которых за 14 дней появился ЗН.</p>
+    ${internal ? `<p class="sub"><strong>Исключено внутренних звонков за период — ${num(internal.total)}</strong> (входящих — ${num(internal.incoming)}, исходящих — ${num(internal.outgoing)}). Звонки клиентов этим менеджерам учитываются.</p>` : ""}
     ${table([{ key: "name", title: "Менеджер" }, { key: "answered", title: "Принял", num: true }, { key: "missed", title: "Пропустил", num: true }, { key: "missed_pct", title: "% пропущ.", num: true, fmt: pctf }, { key: "no_callback", title: "Не перезвонил", num: true }, { key: "outgoing", title: "Исходящих", num: true }, { key: "talk_avg", title: "Ср. разговор", num: true, fmt: secs }, { key: "conversion", title: "Конверсия в ЗН", num: true, fmt: pctf }, { key: "orders", title: "Создал ЗН", num: true }, { key: "no_source", title: "ЗН без источника", num: true }, { key: "tasks_done", title: "Задач выполнено", num: true }, { key: "tasks_open", title: "Задач открыто", num: true }], d.managers)}</div>
     <div class="card"><h3>Мастера-приёмщики</h3><p class="sub">ЗН по мастеру в заказ-наряде${state.role === "owner" ? "; сумма и средний чек — по выданным за период" : ""}</p>
     ${table([{ key: "name", title: "Мастер" }, { key: "orders", title: "Новых ЗН", num: true }, { key: "issued", title: "Выдано", num: true }, ...(state.role === "owner" ? [{ key: "sum", title: "Сумма выданных", num: true, fmt: money }, { key: "avg_check", title: "Средний чек", num: true, fmt: money }] : [])], d.masters)}</div>
@@ -451,7 +453,7 @@ function callsAccounting(a) {
       <div class="card"><h3>По пользователям Далиона</h3>${table([{ key: "name", title: "Пользователь" }, { key: "answered", title: "Принято", num: true }, { key: "missed", title: "Пропущено", num: true }, { key: "outgoing", title: "Исходящих", num: true }, { key: "linked_pct", title: "Принятые с карточкой", num: true, fmt: pctf }], a.by_user)}</div>
       <div class="card"><h3>По линиям</h3>${table([{ key: "name", title: "Линия" }, { key: "answered", title: "Принято", num: true }, { key: "missed", title: "Пропущено", num: true }, { key: "outgoing", title: "Исходящих", num: true }, { key: "linked_pct", title: "Принятые с карточкой", num: true, fmt: pctf }], a.by_line)}</div>
     </div>
-    <div class="card"><h3>Что Далион пишет в звонок</h3><p class="sub">Все поля «Истории звонков» и в скольких звонках они заполнены — за 30 дней до последнего полного сбора${a.fields_total !== null ? ` (${num(a.fields_total)} звонков)` : ""}. Только количества, без содержимого.</p>${verdict}
+    <div class="card"><h3>Что Далион пишет в звонок</h3><p class="sub">Заполненность полей исходного журнала за 30 дней до последнего полного сбора${a.fields_total !== null ? ` (${num(a.fields_total)} звонков)` : ""}. Здесь учитываются и внутренние звонки. Только количества, без содержимого.</p>${verdict}
       ${a.fields.length ? table([{ key: "title", title: "Поле", fmt: (t, r) => t || r.name }, { key: "name", title: "Имя в 1С" }, { key: "kind", title: "Тип" }, { key: "role", title: "Похоже на" }, { key: "filled", title: "Заполнено", num: true }, { key: "pct", title: "%", num: true, fmt: pctf }], a.fields) : ""}</div>`;
 }
 const RENDER = { funnel: renderFunnel, clients: renderClients, quality: renderQuality, home: renderHome, problems: renderProblems, telephony: renderTelephony, managers: renderManagers, finance: renderFinance };

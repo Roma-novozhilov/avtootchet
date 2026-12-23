@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from statistics import median
 
+from .internal_calls import CallExclusions, refresh_callbacks
+
 OWNER, MARKETER = "owner", "marketer"
 CALL_AFTER_DAYS = 14          # обращение -> ЗН
 OPEN_ORDER_DAYS = 45          # ЗН моложе этого и не выдан - машина ещё в работе
@@ -92,9 +94,12 @@ class Data:
     meta: dict = field(default_factory=dict)
     lines: dict = field(default_factory=dict)       # кусок номера линии -> название («21» -> «Авито»)
     full_phones: bool = False
+    internal_calls: list[dict] = field(default_factory=list)
+    exclusions_active: bool = False
 
     @classmethod
-    def from_tables(cls, tables: dict, meta: dict, lines: dict | None = None, full_phones: bool = False) -> "Data":
+    def from_tables(cls, tables: dict, meta: dict, lines: dict | None = None, full_phones: bool = False,
+                    exclusions: CallExclusions | None = None) -> "Data":
         d = cls(meta=meta, lines=lines or {}, full_phones=full_phones)
         for c in tables.get("calls", []):
             c = dict(c)
@@ -152,10 +157,10 @@ class Data:
                 d.tasks.append(t)
         d.call_fields = [dict(r) for r in tables.get("call_fields", [])]
         d.balances = [dict(b) for b in tables.get("balances", [])]
-        d._index()
+        d._index(exclusions)
         return d
 
-    def _index(self):
+    def _index(self, exclusions: CallExclusions | None = None):
         self.orders_by_client: dict[str, list[dict]] = defaultdict(list)
         for o in self.orders:
             if o.get("client_code"):
@@ -168,13 +173,24 @@ class Data:
         # with cash would hide a refund and falsely mark an order as paid.
         for num, amount in self.order_paid.items():
             self.paid_by_order[num] = amount
-        self.calls_by_id = {c["id"]: c for c in self.calls if c.get("id")}
         self.phone_owners: dict[str, set] = defaultdict(set)     # телефон -> коды живых карточек
         for code, phones in self.card_phones.items():
             card = self.clients.get(code)
             if card is None or not card["deleted"]:
                 for p in phones:
                     self.phone_owners[p].add(code)
+        if exclusions and (exclusions.codes or exclusions.phones):
+            self.exclusions_active = True
+            external = []
+            for c in self.calls:
+                if exclusions.matches(c, self.phone_owners):
+                    self.internal_calls.append(c)
+                else:
+                    external.append(c)
+            self.calls = external
+            as_of = _t(self.meta.get("updated_at")) or _t(self.meta.get("collected_at"))
+            refresh_callbacks(self.calls, self.internal_calls, as_of)
+        self.calls_by_id = {c["id"]: c for c in self.calls if c.get("id")}
         # человек = карточка клиента; если карточки нет - номер телефона
         self.calls_by_person: dict[str, list[dict]] = defaultdict(list)
         for c in self.calls:
@@ -535,7 +551,13 @@ def managers(d: Data, f: Filters, role: str) -> dict:
             item["avg_check"] = round(m["sum"] / m["issued"], 2) if m["issued"] else None
         mrows.append(item)
     users_with_calls = sorted({c.get("user") for c in d.calls if c.get("user")})
-    return {"managers": out, "masters": mrows, "phone_users": users_with_calls}
+    result = {"managers": out, "masters": mrows, "phone_users": users_with_calls}
+    if d.exclusions_active:
+        # Как и сама таблица менеджеров, счётчик учитывает период и линию, но всех менеджеров.
+        counts = Counter(c.get("dir") for c in d.internal_calls
+                         if f.has(c["_t"]) and (not f.line or c["line_name"] == f.line))
+        result["internal_calls"] = {"total": sum(counts.values()), "incoming": counts["in"], "outgoing": counts["out"]}
+    return result
 
 
 SPECIAL = (("warranty", "Гарантийные ремонты"), ("personal", "Наши машины (ТО и ремонт)"))

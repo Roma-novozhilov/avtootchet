@@ -28,6 +28,7 @@ from .. import __version__
 from . import metrics as M
 from . import people as P
 from .db import read_db
+from .internal_calls import CallExclusions
 
 ITERATIONS = 200_000
 SESSION_HOURS = 12
@@ -61,25 +62,39 @@ NO_DATA = ("Данных ещё нет: сбор из Далиона не вып
 
 # ---------------------------------------------------------------------------- данные
 class Store:
-    """Файл витрины в памяти; перечитывается, когда файл заменили."""
+    """Перечитывает снимок при замене данных или локального списка внутренних звонков."""
 
     def __init__(self, path: Path, lines: dict | None = None, full_phones: bool = False):
         self.path, self.lines, self.full_phones = Path(path), lines or {}, full_phones
+        self.rules_path = self.path.with_suffix(".internal.json")
+        self._rules = CallExclusions()
         self._mtime, self._data, self._lock = None, None, threading.Lock()
 
     def get(self) -> M.Data | None:
-        try:
-            mtime = self.path.stat().st_mtime
-        except OSError:
-            return self._data
         with self._lock:
-            if mtime != self._mtime:
+            try:
+                mtime = self.path.stat().st_mtime_ns
+            except OSError:
+                return self._data
+            try:
+                rules_mtime = self.rules_path.stat().st_mtime_ns
+            except FileNotFoundError:
+                rules_mtime = None
+            except OSError:
+                rules_mtime = -1
+            if (mtime, rules_mtime) != self._mtime:
                 try:
                     tables, meta = read_db(self.path)
                 except Exception:  # noqa: BLE001 - файл битый или не витрины: работаем со старыми данными
                     return self._data
-                self._data = M.Data.from_tables(tables, meta, self.lines, self.full_phones)
-                self._mtime = mtime
+                try:
+                    self._rules = CallExclusions.load(self.rules_path)
+                except (ValueError, OSError):
+                    note = ("Используется предыдущий список" if self._rules.codes or self._rules.phones
+                            else "Звонки учтены без исключений")
+                    meta.setdefault("errors", {})["Исключения звонков"] = note + ". Проверьте файл настроек."
+                self._data = M.Data.from_tables(tables, meta, self.lines, self.full_phones, self._rules)
+                self._mtime = (mtime, rules_mtime)
             return self._data
 
 

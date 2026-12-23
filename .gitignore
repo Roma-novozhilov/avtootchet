@@ -7,3 +7,4 @@ __pycache__/
 notes.txt
 avtootchet_update_key.txt
 *.key
+*.internal.json
